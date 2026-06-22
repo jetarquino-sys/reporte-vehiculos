@@ -1,0 +1,339 @@
+/**
+ * REPORTE VEHICULAR - BACKEND V34 MINIMO ESTABLE
+ *
+ * Esta version elimina funciones pesadas para evitar error desconocido.
+ * Primero prueba Google Sheets sin Drive.
+ * Luego prueba Drive separado.
+ *
+ * Mantiene:
+ * - HISTORIAL_POR_PLACA
+ * - Hoja por placa
+ * - Fotos en Drive cuando vienen desde la app
+ * - Colores: Km verde, PM1 amarillo, Combustible rojo
+ */
+
+const SPREADSHEET_ID = "10o8EYdoC19YDHJjyimS8AGl9ObCzH0iZjnO6psvPTS4";
+const HISTORIAL_GENERAL = "HISTORIAL_POR_PLACA";
+const FOLDER_NAME = "FOTOS_CONTROL_CHOFERES";
+
+const CONTROL_KM = "CONTROL DE KILOMETRAJE";
+const CONTROL_PM1 = "CONTROL DE MANTENIMIENTO PREVENTIVO PM1";
+const CONTROL_COMBUSTIBLE = "CONTROL DE COMBUSTIBLE";
+
+const COLOR_KM = "#d9ead3";
+const COLOR_PM1 = "#fff2cc";
+const COLOR_COMBUSTIBLE = "#f4cccc";
+
+const HEADERS = [
+  "Fecha recepción",
+  "Placa",
+  "Control realizado",
+  "Km actual",
+  "Litros cargados",
+  "Chofer/Técnico",
+  "Observación",
+  "Tiene foto",
+  "Link foto",
+  "Qué registrar en software",
+  "Estado registro software",
+  "Fecha registrado",
+  "Responsable registro"
+];
+
+function doGet() {
+  return ContentService.createTextOutput("Backend Reporte Vehicular V34 activo");
+}
+
+function doPost(e) {
+  try {
+    var raw = "";
+
+    if (e && e.parameter && e.parameter.payload) {
+      raw = e.parameter.payload;
+    } else if (e && e.postData && e.postData.contents) {
+      raw = e.postData.contents;
+    }
+
+    if (!raw) {
+      return ContentService.createTextOutput("ERROR: Sin payload");
+    }
+
+    var data = JSON.parse(raw);
+
+    if (data.tipo === "prueba_conexion") {
+      return ContentService.createTextOutput("OK conexión");
+    }
+
+    if (data.tipo !== "registro_kilometraje") {
+      return ContentService.createTextOutput("ERROR: tipo no reconocido");
+    }
+
+    var r = data.registro || {};
+    var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+
+    var placa = normalizarPlaca(r.placa);
+    if (!placa) placa = "SIN_PLACA";
+
+    var control = normalizarControl(r.controlRealizado || r.tipo || "");
+    var foto = guardarFotoDesdeApp(r);
+
+    var fila = [
+      new Date(),
+      placa,
+      control,
+      numeroSeguro(r.kmActual),
+      numeroSeguro(r.litrosCargados),
+      limpiarTexto(r.chofer),
+      limpiarTexto(r.observacion),
+      foto.url ? "SI" : "NO",
+      foto.url || "",
+      accionSoftware(control),
+      "Pendiente de registrar",
+      "",
+      ""
+    ];
+
+    var general = prepararHoja(ss, HISTORIAL_GENERAL);
+    general.appendRow(fila);
+    colorearFila(general, general.getLastRow(), control);
+
+    actualizarHojaPlaca(ss, placa);
+
+    return ContentService.createTextOutput("OK guardado");
+
+  } catch (err) {
+    return ContentService.createTextOutput("ERROR: " + err.message);
+  }
+}
+
+/**
+ * PRUEBA 1: Solo Google Sheets, sin Drive.
+ * Ejecuta esta primero.
+ */
+function pruebaSoloSheets() {
+  var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
+  var sh = prepararHoja(ss, HISTORIAL_GENERAL);
+
+  var fila = [
+    new Date(),
+    "PRUEBA",
+    CONTROL_KM,
+    1000,
+    0,
+    "PRUEBA SHEETS",
+    "Prueba sin Drive.",
+    "NO",
+    "",
+    "Prueba Sheets",
+    "Pendiente de registrar",
+    "",
+    ""
+  ];
+
+  sh.appendRow(fila);
+  colorearFila(sh, sh.getLastRow(), CONTROL_KM);
+  actualizarHojaPlaca(ss, "PRUEBA");
+
+  Logger.log("OK: Google Sheets funciona. Se agrego fila PRUEBA.");
+}
+
+/**
+ * PRUEBA 2: Solo Drive, sin Google Sheets.
+ * Ejecuta esta despues de pruebaSoloSheets.
+ */
+function pruebaSoloDrive() {
+  var folder = obtenerOCrearCarpeta(FOLDER_NAME);
+  var file = folder.createFile(
+    "PRUEBA_DRIVE_REPORTE_VEHICULAR.txt",
+    "Prueba Drive " + new Date(),
+    MimeType.PLAIN_TEXT
+  );
+
+  Logger.log("OK: Drive funciona.");
+  Logger.log("Archivo creado: " + file.getUrl());
+}
+
+/**
+ * PRUEBA 3: Simula envio desde la app, sin foto.
+ */
+function pruebaComoAppSinFoto() {
+  var payload = {
+    tipo: "registro_kilometraje",
+    registro: {
+      id: "PRUEBA_" + new Date().getTime(),
+      placa: "PRUEBA",
+      kmActual: 2222,
+      litrosCargados: 0,
+      controlRealizado: CONTROL_KM,
+      chofer: "PRUEBA APP",
+      observacion: "Prueba como app sin foto.",
+      foto: null
+    }
+  };
+
+  var e = {
+    parameter: {
+      payload: JSON.stringify(payload)
+    }
+  };
+
+  var res = doPost(e);
+  Logger.log(res.getContent());
+}
+
+function autorizarPermisosDrive() {
+  var folder = obtenerOCrearCarpeta(FOLDER_NAME);
+  Logger.log("Carpeta autorizada: " + folder.getName());
+}
+
+/**
+ * HOJAS
+ */
+function prepararHoja(ss, nombre) {
+  var sh = ss.getSheetByName(nombre);
+  if (!sh) sh = ss.insertSheet(nombre);
+
+  sh.showSheet();
+  sh.getRange(1, 1, 1, HEADERS.length).setValues([HEADERS]);
+
+  sh.setFrozenRows(1);
+  sh.getRange(1, 1, 1, HEADERS.length)
+    .setBackground("#0f3b63")
+    .setFontColor("#ffffff")
+    .setFontWeight("bold")
+    .setHorizontalAlignment("center");
+
+  var widths = [145,110,270,110,130,170,280,90,280,340,175,130,170];
+  for (var i = 0; i < widths.length; i++) {
+    sh.setColumnWidth(i + 1, widths[i]);
+  }
+
+  return sh;
+}
+
+function actualizarHojaPlaca(ss, placa) {
+  placa = normalizarPlaca(placa);
+  if (!placa) return;
+
+  var general = prepararHoja(ss, HISTORIAL_GENERAL);
+  var sh = prepararHoja(ss, placa);
+
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, HEADERS.length).clearContent().clearFormat();
+  }
+
+  if (general.getLastRow() < 2) return;
+
+  var data = general.getRange(2, 1, general.getLastRow() - 1, HEADERS.length).getValues();
+
+  for (var i = 0; i < data.length; i++) {
+    var row = data[i];
+    if (normalizarPlaca(row[1]) === placa) {
+      sh.appendRow(row);
+      colorearFila(sh, sh.getLastRow(), row[2]);
+    }
+  }
+}
+
+function colorearFila(sh, row, control) {
+  var color = COLOR_KM;
+
+  control = normalizarControl(control);
+
+  if (control === CONTROL_PM1) color = COLOR_PM1;
+  if (control === CONTROL_COMBUSTIBLE) color = COLOR_COMBUSTIBLE;
+
+  sh.getRange(row, 1, 1, HEADERS.length)
+    .setBackground(color)
+    .setWrap(true)
+    .setVerticalAlignment("middle");
+
+  sh.setRowHeight(row, 46);
+}
+
+/**
+ * FOTO
+ */
+function guardarFotoDesdeApp(r) {
+  try {
+    if (!r.foto || !r.foto.data) {
+      return { url: "" };
+    }
+
+    var base64 = r.foto.data;
+    var mime = "image/jpeg";
+
+    var match = base64.match(/^data:(.*?);base64,(.*)$/);
+    if (match) {
+      mime = match[1] || "image/jpeg";
+      base64 = match[2];
+    }
+
+    var bytes = Utilities.base64Decode(base64);
+    var nombre = crearNombreFoto(r);
+    var blob = Utilities.newBlob(bytes, mime, nombre);
+
+    var folder = obtenerOCrearCarpeta(FOLDER_NAME);
+    var file = folder.createFile(blob);
+
+    // No usamos setSharing para evitar errores de permisos empresariales.
+    return { url: file.getUrl() };
+
+  } catch (err) {
+    return { url: "ERROR FOTO: " + err.message };
+  }
+}
+
+function obtenerOCrearCarpeta(nombre) {
+  var folders = DriveApp.getFoldersByName(nombre);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(nombre);
+}
+
+function crearNombreFoto(r) {
+  var placa = normalizarPlaca(r.placa) || "SIN_PLACA";
+  var fecha = String(r.fecha || "").replace(/[^0-9A-Za-z]/g, "_");
+  var hora = String(r.hora || "").replace(/[^0-9A-Za-z]/g, "_");
+  var id = String(r.id || new Date().getTime()).replace(/[^0-9A-Za-z]/g, "_");
+
+  return placa + "_" + fecha + "_" + hora + "_" + id + ".jpg";
+}
+
+/**
+ * UTILIDADES
+ */
+function normalizarPlaca(v) {
+  return String(v || "")
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, "")
+    .substring(0, 30);
+}
+
+function normalizarControl(v) {
+  var c = String(v || "").trim().toUpperCase();
+
+  if (c === "MANTENIMIENTO PREVENTIVO PM1") return CONTROL_PM1;
+  if (c === "ACTUALIZACION DE KILOMETRAJE") return CONTROL_KM;
+  if (c === "ACTUALIZACIÓN DE KILOMETRAJE") return CONTROL_KM;
+
+  return c;
+}
+
+function numeroSeguro(v) {
+  var n = Number(v || 0);
+  return isNaN(n) ? 0 : n;
+}
+
+function limpiarTexto(v) {
+  return String(v || "").trim().replace(/\s+/g, " ");
+}
+
+function accionSoftware(control) {
+  control = normalizarControl(control);
+
+  if (control === CONTROL_KM) return "Actualizar kilometraje actual del vehículo en el software.";
+  if (control === CONTROL_PM1) return "Registrar mantenimiento preventivo PM1.";
+  if (control === CONTROL_COMBUSTIBLE) return "Registrar carga de combustible: km actual y litros.";
+
+  return "Revisar registro.";
+}
